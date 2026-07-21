@@ -273,7 +273,7 @@ def _add_vlm_args(p):
     p.add_argument("--vlm_service",
                    default=os.environ.get("VLM_SERVICE", "gemini"),
                    choices=["gemini", "openai"],
-                   help="Policy VLM backend: 'gemini' (google.generativeai) or "
+                   help="Policy VLM backend: 'gemini' (google-genai) or "
                         "'openai' (OpenAI /v1/chat/completions, e.g. a local "
                         "Qwen server). Env: VLM_SERVICE")
     p.add_argument("--vlm_base_url",
@@ -306,7 +306,7 @@ def _normalize_vlm_args(args):
 def _build_vlm_client(args, log_dir: str):
     """Construct the policy VLM client based on --vlm_service.
 
-    gemini  → agent.gemini_client.GeminiClient (google.generativeai)
+    gemini  → agent.gemini_client.GeminiClient (Google Gen AI SDK)
     openai  → agent.openai_client.OpenAIClient (OpenAI /v1/chat/completions,
               e.g. a locally-served Qwen at http://localhost:23333/v1)
 
@@ -344,10 +344,10 @@ def _warm_protobuf_main_thread():
     The EmbeddingWorker loads its SigLIP tokenizer on a background thread, which
     is the first code to import protobuf (via sentencepiece_model_pb2). Loading
     protobuf's C extension for the first time off the main thread — concurrently
-    with PIL/pygame — segfaults (pygame_parachute). With the Gemini backend this
-    was masked because google.generativeai imported protobuf on the main thread
-    first; the OpenAI backend never imports it, so do it explicitly here. Cheap
-    and idempotent, so we always run it regardless of --vlm_service.
+    with PIL/pygame — segfaults (pygame_parachute). Older Gemini dependencies
+    happened to import protobuf on the main thread, but neither backend should
+    rely on that incidental ordering. Do it explicitly here; it is cheap and
+    idempotent regardless of --vlm_service.
     """
     try:
         import google.protobuf.descriptor_pool  # noqa: F401  (init C ext)

@@ -9,7 +9,7 @@ It subclasses GeminiClient so all the high-level prompt builders
 (call_policy / generate_json / inspect_image / rerank_memory_candidates) and
 the JSON-parsing / image-loading / logging helpers are reused verbatim. Only
 the transport (`__init__` and `_call_with_retry`) is overridden: instead of
-google.generativeai it converts the (str | PIL.Image) `parts` list into an
+the Google Gen AI transport it converts the (str | PIL.Image) `parts` list into an
 OpenAI messages array (text + base64 data-URL image blocks) and POSTs it.
 """
 

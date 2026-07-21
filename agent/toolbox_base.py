@@ -32,6 +32,7 @@ import math
 import os
 import re
 from abc import ABC, abstractmethod
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -51,33 +52,69 @@ from .verifier import check_tool_argument_validity
 
 # ── Time-window helpers ───────────────────────────────────────────────────────
 
-def _parse_hhmmss(s: Optional[str]) -> Optional[int]:
-    """'HH:MM:SS' or 'HH:MM' → total seconds since midnight.
+def _parse_hhmmss(s: Optional[str]) -> Optional[Any]:
+    """Parse HH:MM:SS / MM:SS or an ISO8601 timestamp.
 
-    Converting to a single integer makes window comparison a pair of integer compares,
-    and sidesteps string-ordering bugs. Returns None (rather than raising) on anything
-    unparseable — the VLM writes these strings, so malformed input is expected traffic,
-    and callers interpret None as "no bound".
+    Clock-only values become integer seconds; ISO values retain their date, fractional
+    seconds, and timezone as ``datetime`` objects. Returns None (rather than raising) on
+    anything unparseable — stored metadata may be old or malformed and must fail open.
     """
-    if not s:
+    if not isinstance(s, str) or not s:
         return None
+    raw = s.strip()
+    # Python <3.11 needs +00:00 instead of Z.
+    if "T" in raw:
+        try:
+            return datetime.fromisoformat(
+                raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            )
+        except ValueError:
+            return None
     try:
-        parts = s.strip().split(":")
+        parts = raw.split(":")
         if len(parts) == 3:
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+            hour, minute, second = (int(part) for part in parts)
+            if not (0 <= hour < 24 and 0 <= minute < 60 and 0 <= second < 60):
+                return None
+            return hour * 3600 + minute * 60 + second
         if len(parts) == 2:
             # "MM:SS" — episodes are minutes long, so a 2-part time is minutes:seconds,
             # not hours:minutes.
-            return int(parts[0]) * 60 + int(parts[1])
+            minute, second = (int(part) for part in parts)
+            if minute < 0 or not 0 <= second < 60:
+                return None
+            return minute * 60 + second
     except Exception:
         pass
     return None
 
 
+def _clock_seconds(value: Any) -> int:
+    if isinstance(value, datetime):
+        return value.hour * 3600 + value.minute * 60 + value.second
+    return int(value)
+
+
+def _ordered_time_values(left: Any, right: Any) -> tuple[Any, Any]:
+    """Coerce two parsed time values into a safely comparable pair."""
+    if isinstance(left, datetime) and isinstance(right, datetime):
+        left_aware = left.tzinfo is not None and left.utcoffset() is not None
+        right_aware = right.tzinfo is not None and right.utcoffset() is not None
+        if left_aware and right_aware:
+            return left.timestamp(), right.timestamp()
+        # Legacy naive ISO values are interpreted in their encoded local clock rather
+        # than guessing a timezone. This still preserves their date and fractions.
+        return left.replace(tzinfo=None), right.replace(tzinfo=None)
+    # A clock-only query intentionally applies to the local clock portion of an ISO
+    # memory. Callers can provide full ISO bounds when absolute cross-day filtering is
+    # required.
+    return _clock_seconds(left), _clock_seconds(right)
+
+
 def _in_time_window(
     timestamp: Optional[str],
-    t_from: Optional[int],
-    t_to: Optional[int],
+    t_from: Optional[Any],
+    t_to: Optional[Any],
 ) -> bool:
     """Inclusive window test used by both retrieve_memory and retrieve_trajectory.
 
@@ -89,11 +126,92 @@ def _in_time_window(
     ts = _parse_hhmmss(timestamp)
     if ts is None:
         return True
-    if t_from is not None and ts < t_from:
-        return False
-    if t_to is not None and ts > t_to:
-        return False
+    if t_from is not None:
+        comparable_ts, comparable_from = _ordered_time_values(ts, t_from)
+        if comparable_ts < comparable_from:
+            return False
+    if t_to is not None:
+        comparable_ts, comparable_to = _ordered_time_values(ts, t_to)
+        if comparable_ts > comparable_to:
+            return False
     return True
+
+
+def _memory_recall_pool_size(top_k: int) -> int:
+    """Number of embedding hits to show the VLM before final truncation."""
+    if top_k == -1:
+        return -1
+    return max(12, 2 * top_k)
+
+
+def _candidate_image_paths(candidates: list[Any]) -> Optional[list[str]]:
+    """Return ordered image paths only when every rerank candidate has a file."""
+    paths = [getattr(candidate, "image_path", None) for candidate in candidates]
+    if not all(isinstance(path, str) and os.path.isfile(path) for path in paths):
+        return None
+    return paths
+
+
+def _is_exact_id_permutation(ranked_ids: Any, candidate_ids: list[str]) -> bool:
+    """Whether a model ranking contains every unique candidate id exactly once."""
+    if not isinstance(ranked_ids, list) or len(ranked_ids) != len(candidate_ids):
+        return False
+    try:
+        candidate_set = set(candidate_ids)
+        ranked_set = set(ranked_ids)
+    except TypeError:
+        return False
+    return (
+        len(candidate_set) == len(candidate_ids)
+        and len(ranked_set) == len(ranked_ids)
+        and ranked_set == candidate_set
+    )
+
+
+def _validated_rerank_response(
+    response: Any,
+    candidate_ids: list[str],
+) -> Optional[tuple[list[str], dict[str, dict]]]:
+    """Validate the complete reranker response before using any part of it.
+
+    Ranking and analysis are one atomic model decision. Accepting one while the other is
+    malformed can reorder memories using a response that the standalone evaluator would
+    reject, or attach misleading confidence to the safe embedding fallback.
+    """
+    if not isinstance(response, dict):
+        return None
+    ranked_ids = response.get("ranked_ids")
+    if not _is_exact_id_permutation(ranked_ids, candidate_ids):
+        return None
+    raw_analysis = response.get("candidates_analysis")
+    if not isinstance(raw_analysis, list) or len(raw_analysis) != len(candidate_ids):
+        return None
+
+    expected = set(candidate_ids)
+    analysis_by_id: dict[str, dict] = {}
+    for entry in raw_analysis:
+        if not isinstance(entry, dict):
+            return None
+        memory_id = entry.get("memory_id")
+        confidence = entry.get("confidence")
+        if (
+            not isinstance(memory_id, str)
+            or memory_id not in expected
+            or memory_id in analysis_by_id
+            or isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not math.isfinite(float(confidence))
+            or not 0.0 <= float(confidence) <= 1.0
+            or not isinstance(entry.get("object_location"), str)
+            or not isinstance(entry.get("reasoning"), str)
+        ):
+            return None
+        normalized = dict(entry)
+        normalized["confidence"] = float(confidence)
+        analysis_by_id[memory_id] = normalized
+    if set(analysis_by_id) != expected:
+        return None
+    return list(ranked_ids), analysis_by_id
 
 
 # ── BaseToolbox ───────────────────────────────────────────────────────────────
@@ -596,10 +714,10 @@ class BaseToolbox(ABC):
         # image", anything else means "find frames matching this text".
         is_image_query   = os.path.isfile(query)
         query_image_paths = [query] if is_image_query else None
-        # When a time filter is active, fetch *everything* from the index and filter
-        # afterwards. Fetching only top_k first would let the k nearest frames all fall
-        # outside the window, yielding nothing even though matching frames exist.
-        fetch_k = -1 if (time_from or time_to) else top_k
+        # Give the VLM a broader recall pool than the final answer. With a time filter we
+        # must fetch everything first, because the nearest raw hits may all be out of range.
+        recall_pool = _memory_recall_pool_size(top_k)
+        fetch_k = -1 if (time_from or time_to) else recall_pool
 
         try:
             candidates = retrieve_memory_candidates(
@@ -626,6 +744,12 @@ class BaseToolbox(ABC):
         if time_from or time_to:
             t_from = _parse_hhmmss(time_from) if time_from else None
             t_to   = _parse_hhmmss(time_to)   if time_to   else None
+            if (time_from and t_from is None) or (time_to and t_to is None):
+                return ToolResult(
+                    ok=False,
+                    tool="retrieve_memory",
+                    summary=f"Cannot parse time bounds: {time_from!r}–{time_to!r}",
+                )
             before = len(candidates)
             candidates = [c for c in candidates
                           if _in_time_window(c.timestamp, t_from, t_to)]
@@ -634,6 +758,8 @@ class BaseToolbox(ABC):
             if not candidates:
                 return ToolResult(ok=False, tool="retrieve_memory",
                                   summary=f"No candidates in window {time_from}–{time_to}.")
+            if recall_pool != -1:
+                candidates = candidates[:recall_pool]
 
         # ── Stage 2: Gemini rerank ────────────────────────────────────────────
         # Entirely best-effort. If the rerank call fails, or the model returns a malformed
@@ -641,31 +767,25 @@ class BaseToolbox(ABC):
         # not fail just because the reranker had a bad day.
         analysis_by_id: dict = {}
         try:
-            img_paths = [c.image_path for c in candidates
-                         if os.path.exists(c.image_path)]
-            rerank_result = self.gemini.rerank_memory_candidates(
-                query=query,
-                candidates=[c.to_dict() for c in candidates],
-                image_paths=img_paths,
-                query_image_path=query if is_image_query else None,
-            )
-            ranked_ids = rerank_result.get("ranked_ids", [])
-            # Per-candidate reasoning, keyed by id so it can be merged back below.
-            for entry in rerank_result.get("candidates_analysis", []):
-                mid = entry.get("memory_id")
-                if mid:
-                    analysis_by_id[mid] = entry
-            # Only trust the ranking if it's a full permutation. A short list means the
-            # model dropped candidates, which would silently discard real memories — in
-            # that case keep the embedding order rather than a partial one.
-            if ranked_ids and len(ranked_ids) == len(candidates):
-                id_map   = {c.memory_id: c for c in candidates}
-                reordered = [id_map[mid] for mid in ranked_ids if mid in id_map]
-                # Anything the model omitted or hallucinated an id for still gets appended,
-                # so no candidate is ever lost — just demoted to the end.
-                reordered += [c for c in candidates
-                              if c.memory_id not in set(ranked_ids)]
-                candidates = reordered
+            img_paths = _candidate_image_paths(candidates)
+            if img_paths is None:
+                print("[Toolbox] rerank skipped: one or more candidate images are missing")
+            else:
+                rerank_result = self.gemini.rerank_memory_candidates(
+                    query=query,
+                    candidates=[c.to_dict() for c in candidates],
+                    image_paths=img_paths,
+                    query_image_path=query if is_image_query else None,
+                )
+                candidate_ids = [c.memory_id for c in candidates]
+                validated = _validated_rerank_response(rerank_result, candidate_ids)
+                if validated is not None:
+                    ranked_ids, analysis_by_id = validated
+                    id_map = {c.memory_id: c for c in candidates}
+                    candidates = [id_map[mid] for mid in ranked_ids]
+                else:
+                    print("[Toolbox] rerank response rejected: ranking/analysis schema "
+                          "is not an exact candidate match")
         except Exception as e:
             print(f"[Toolbox] rerank error (non-fatal): {e}")
 

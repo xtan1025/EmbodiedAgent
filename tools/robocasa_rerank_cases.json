@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "snapshot_last_frame": 72,
+  "scene": {
+    "task": "Kitchen",
+    "layout": 9,
+    "style": 9,
+    "seed": 42,
+    "baseline_frame_count": 64
+  },
+  "required_live_sessions": [
+    {
+      "session_id": "rerank-benchmark",
+      "first_frame_idx": 64,
+      "last_frame_idx": 72,
+      "before_memory_ids": [
+        "mem_000064",
+        "mem_000065",
+        "mem_000066",
+        "mem_000067"
+      ],
+      "after_memory_ids": [
+        "mem_000068",
+        "mem_000069",
+        "mem_000070",
+        "mem_000071",
+        "mem_000072"
+      ]
+    }
+  ],
+  "description": "Controlled RoboCasa Kitchen reranking sanity cases. Relevance is 0=irrelevant, 1=visible but partial, 2=clear target view. Oracle labels are evaluation-only and must never enter episodic memory or the VLM prompt.",
+  "cases": [
+    {
+      "id": "open_refrigerator",
+      "query": "open refrigerator interior with shelves visible",
+      "candidate_ids": [
+        "mem_000068",
+        "mem_000064",
+        "mem_000028",
+        "mem_000024",
+        "mem_000046",
+        "mem_000013"
+      ],
+      "relevance": {
+        "mem_000068": 2,
+        "mem_000064": 0,
+        "mem_000028": 0,
+        "mem_000024": 0,
+        "mem_000046": 0,
+        "mem_000013": 0
+      },
+      "known_positive_ids": [
+        "mem_000068",
+        "mem_000069",
+        "mem_000070",
+        "mem_000071",
+        "mem_000072"
+      ],
+      "absent_target": false
+    },
+    {
+      "id": "closed_refrigerator",
+      "query": "closed side-by-side refrigerator doors",
+      "candidate_ids": [
+        "mem_000064",
+        "mem_000028",
+        "mem_000068",
+        "mem_000024",
+        "mem_000046",
+        "mem_000013"
+      ],
+      "relevance": {
+        "mem_000064": 2,
+        "mem_000028": 2,
+        "mem_000068": 0,
+        "mem_000024": 0,
+        "mem_000046": 0,
+        "mem_000013": 0
+      },
+      "known_positive_ids": [
+        "mem_000028",
+        "mem_000064",
+        "mem_000065",
+        "mem_000066",
+        "mem_000067"
+      ],
+      "absent_target": false
+    },
+    {
+      "id": "sink",
+      "query": "black kitchen sink and faucet clearly visible",
+      "candidate_ids": [
+        "mem_000046",
+        "mem_000030",
+        "mem_000054",
+        "mem_000013",
+        "mem_000049",
+        "mem_000068"
+      ],
+      "relevance": {
+        "mem_000046": 2,
+        "mem_000030": 1,
+        "mem_000054": 1,
+        "mem_000013": 0,
+        "mem_000049": 0,
+        "mem_000068": 0
+      },
+      "known_positive_ids": [
+        "mem_000030",
+        "mem_000046",
+        "mem_000054"
+      ],
+      "absent_target": false
+    },
+    {
+      "id": "stove",
+      "query": "gas stovetop burners clearly visible",
+      "candidate_ids": [
+        "mem_000013",
+        "mem_000049",
+        "mem_000061",
+        "mem_000046",
+        "mem_000030",
+        "mem_000068"
+      ],
+      "relevance": {
+        "mem_000013": 2,
+        "mem_000049": 2,
+        "mem_000061": 1,
+        "mem_000046": 0,
+        "mem_000030": 0,
+        "mem_000068": 0
+      },
+      "known_positive_ids": [
+        "mem_000013",
+        "mem_000049",
+        "mem_000061",
+        "mem_000063"
+      ],
+      "absent_target": false
+    },
+    {
+      "id": "absent_red_mug",
+      "query": "red mug on the counter",
+      "candidate_ids": [
+        "mem_000017",
+        "mem_000046",
+        "mem_000049",
+        "mem_000028",
+        "mem_000064",
+        "mem_000068"
+      ],
+      "relevance": {
+        "mem_000017": 0,
+        "mem_000046": 0,
+        "mem_000049": 0,
+        "mem_000028": 0,
+        "mem_000064": 0,
+        "mem_000068": 0
+      },
+      "known_positive_ids": [],
+      "absent_target": true
+    }
+  ]
+}

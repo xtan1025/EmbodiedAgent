@@ -26,6 +26,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -203,7 +204,8 @@ class EpisodicMemory:
         """
         Import existing scan frames into EpisodicMemory.
 
-        Reads color/{idx:06d}.png + robot_xy/{idx:06d}.txt pairs.
+        Reads color/{idx:06d}.png + robot_xy/{idx:06d}.txt pairs and, when
+        present, frame_meta/{idx:06d}.json capture timestamps / provenance.
         Skips frames already present in the index.  Returns count of new entries.
 
         This is how the pre-episode teleoperated scene scan becomes queryable memory:
@@ -213,6 +215,8 @@ class EpisodicMemory:
         """
         color_dir = os.path.join(capture_out_dir, "color")
         xy_dir    = os.path.join(capture_out_dir, "robot_xy")
+        frame_meta_dir = os.path.join(capture_out_dir, "frame_meta")
+        timestamp_dir = os.path.join(capture_out_dir, "timestamps")
         if not os.path.isdir(color_dir):
             return 0  # no scan was performed for this scene
 
@@ -246,12 +250,71 @@ class EpisodicMemory:
                 except Exception:
                     pass
 
+            # New capture paths persist the sensor timestamp and provenance beside the
+            # image.  Keeping this outside memory/ is important: rebuilding metadata or
+            # the FAISS index must not turn capture time into import time.  The simple
+            # timestamps/ sidecar is accepted for compatibility with early exporters.
+            timestamp = None
+            source_type = "scan_wasd"
+            episode_id = None
+            metadata_path = os.path.join(frame_meta_dir, f"{frame_idx:06d}.json")
+            if os.path.exists(metadata_path):
+                try:
+                    with open(metadata_path, encoding="utf-8") as file:
+                        metadata = json.load(file)
+                    stored_id = metadata.get("memory_id")
+                    if stored_id not in (None, memory_id):
+                        raise ValueError(
+                            f"metadata id {stored_id!r} does not match {memory_id!r}"
+                        )
+                    timestamp = metadata.get("timestamp") or metadata.get("captured_at")
+                    source_type = metadata.get("source_type") or source_type
+                    episode_id = metadata.get("episode_id")
+                    if not isinstance(timestamp, str) or not timestamp.strip():
+                        raise ValueError("metadata timestamp must be a non-empty string")
+                    timestamp = timestamp.strip()
+                    normalized_timestamp = (
+                        timestamp[:-1] + "+00:00"
+                        if timestamp.endswith("Z")
+                        else timestamp
+                    )
+                    parsed_timestamp = datetime.fromisoformat(normalized_timestamp)
+                    if (
+                        parsed_timestamp.tzinfo is None
+                        or parsed_timestamp.utcoffset() is None
+                    ):
+                        raise ValueError(
+                            "metadata timestamp must be a timezone-aware ISO8601 value"
+                        )
+                    if not isinstance(source_type, str) or not source_type:
+                        raise ValueError("metadata source_type must be a non-empty string")
+                    if episode_id is not None and not isinstance(episode_id, str):
+                        raise ValueError("metadata episode_id must be a string or null")
+                except Exception as exc:
+                    # A final PNG is the new writer's commit marker, so malformed
+                    # metadata beside it indicates a corrupt frame. Do not permanently
+                    # import a fallback entry with the wrong timestamp or provenance.
+                    print(f"[EpisodicMemory] skipped corrupt frame metadata "
+                          f"{metadata_path}: {exc}")
+                    continue
+            elif os.path.exists(os.path.join(timestamp_dir, f"{frame_idx:06d}.txt")):
+                try:
+                    with open(
+                        os.path.join(timestamp_dir, f"{frame_idx:06d}.txt"),
+                        encoding="utf-8",
+                    ) as file:
+                        timestamp = file.read().strip() or None
+                except Exception:
+                    pass
+
             entry = self.create_entry(
                 memory_id=memory_id,
                 image_path=image_path,
                 robot_pose=pose,
+                timestamp=timestamp,
                 embedding_model=embedding_model,
-                source_type="scan_wasd",   # provenance: teleop scan, not agent action
+                source_type=source_type,
+                episode_id=episode_id,
             )
             self.add_entry(entry)
             imported += 1

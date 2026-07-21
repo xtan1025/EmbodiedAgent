@@ -7,6 +7,12 @@ name = "sceneagent"
 version = "0.1.0"
 requires-python = ">=3.9"
 
+[project.optional-dependencies]
+gemini = [
+    "google-genai==1.47.0; python_version < '3.10'",
+    "google-genai==2.11.0; python_version >= '3.10'",
+]
+
 [tool.setuptools.packages.find]
 where = [".."]
 include = ["sceneagent*"]

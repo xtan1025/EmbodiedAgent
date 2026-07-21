@@ -33,7 +33,7 @@ retrieved via `memory/`.
 
 The policy VLM is pluggable via `--vlm_service` (or `VLM_SERVICE`):
 
-- `gemini` — `google.generativeai` (set `GEMINI_API_KEY` / `GOOGLE_API_KEY`)
+- `gemini` — the `google-genai` SDK (set `GEMINI_API_KEY` / `GOOGLE_API_KEY`)
 - `openai` — any OpenAI-compatible `/v1/chat/completions` server, e.g. a local vLLM
   serving Qwen, or Gemini's OpenAI-compatible endpoint
   (`--vlm_base_url`, `VLM_API_KEY`, plus `VLM_TEMPERATURE` / `VLM_TOP_P` / `VLM_TOP_K` / …)
@@ -47,8 +47,14 @@ Habitat and its datasets are large and installed separately (see the
 
 ```bash
 pip install -e .                       # this package ("sceneagent")
+pip install -e '.[gemini]'             # add Gemini; selects a Python-compatible SDK pin
 # + a working habitat-sim / habitat-lab install, and OVMM/OWMM data under data/
 ```
+
+The Gemini extra uses the maintained `google-genai` SDK: `1.47.0` for Habitat's
+Python 3.9 environment and `2.11.0` on Python 3.10+. Existing legacy
+`google-generativeai` environments remain a compatibility fallback, but new installs
+should use the extra above.
 
 `data/`, `runs/`, and the vendored `OWMM-Agent/` are git-ignored (large / generated).
 

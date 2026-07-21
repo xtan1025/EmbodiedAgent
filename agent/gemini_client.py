@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import io
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from typing import Any, Callable, Optional
 
 class GeminiClient:
     """
-    Wrapper around google.generativeai for the agent pipeline.
+    Wrapper around the Google Gen AI SDK for the agent pipeline.
 
     All policy calls use self.model_name (default: gemini-2.5-pro).
     Raw responses are written to log_dir/raw_gemini/ for debugging.
@@ -50,7 +51,10 @@ class GeminiClient:
             interactive viewer passes its window-event pump here so the GUI does not
             freeze for the several seconds a Gemini call takes. None in headless runs.
         """
-        self.model_name  = model_name
+        # The legacy SDK accepted both "models/gemini-..." and "gemini-...". The
+        # current SDK documents the latter; normalize only that legacy prefix so old
+        # runners keep working without disturbing fully-qualified Vertex model paths.
+        self.model_name  = model_name.removeprefix("models/")
         self.max_retries = max_retries
         self.log_dir     = Path(log_dir) if log_dir else None
         self.event_pump  = event_pump
@@ -61,18 +65,29 @@ class GeminiClient:
             (self.log_dir / "raw_gemini").mkdir(parents=True, exist_ok=True)
 
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key)
-            self._genai = genai
-            self._model = genai.GenerativeModel(model_name)
-            print(f"[GeminiClient] ready — model={model_name}")
-        except ImportError as e:
-            # Re-raise with an actionable message: this is the single most common
-            # first-run failure, and the bare ImportError doesn't say what to install.
-            raise ImportError(
-                "google-generativeai not installed. "
-                "pip install google-generativeai"
-            ) from e
+            from google import genai
+            from google.genai import types
+
+            self._client = genai.Client(api_key=api_key) if api_key else genai.Client()
+            self._genai_types = types
+            self._gemini_sdk = "google-genai"
+        except ImportError:
+            # Keep the old transport only as a compatibility fallback for existing
+            # environments. New Python 3.9 and 3.10+ installs both use google-genai via
+            # the version-marked ``gemini`` extra in pyproject.toml.
+            try:
+                import google.generativeai as legacy_genai
+
+                legacy_genai.configure(api_key=api_key)
+                self._model = legacy_genai.GenerativeModel(self.model_name)
+                self._gemini_sdk = "google-generativeai-legacy"
+            except ImportError as legacy_sdk_error:
+                raise ImportError(
+                    "No Gemini SDK is installed. Run: pip install -e '.[gemini]'"
+                ) from legacy_sdk_error
+        print(
+            f"[GeminiClient] ready — model={self.model_name} sdk={self._gemini_sdk}"
+        )
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -160,7 +175,8 @@ class GeminiClient:
             # rather than calling the API with no image (which would hallucinate freely).
             return {"answer": "image_load_error", "evidence": "",
                     "confidence": 0.0, "candidate_bboxes": []}
-        return self._call_with_retry(parts, f"inspect_{self._call_count+1:04d}")
+        self._call_count += 1
+        return self._call_with_retry(parts, f"inspect_{self._call_count:04d}")
 
     def rerank_memory_candidates(
         self,
@@ -189,19 +205,32 @@ class GeminiClient:
         # Query image first, so everything after it is read as "candidates to compare".
         if query_image_path:
             q_imgs = self._load_images([query_image_path])
-            if q_imgs:
-                parts.append("\nQuery image:")
-                parts.append(q_imgs[0])
+            if not q_imgs:
+                print(f"[rerank] query image could not be loaded: {query_image_path}")
+                return {}
+            parts.append("\nQuery image:")
+            parts.append(q_imgs[0])
 
         # Order matters: "Candidate N image" must line up with candidate N in the prompt text.
-        images = self._load_images(image_paths or [])
+        candidate_paths = image_paths or []
+        if len(candidate_paths) != len(candidates):
+            print("[rerank] candidate/image count mismatch; refusing an ambiguous call")
+            return {}
+        images = []
+        for path in candidate_paths:
+            loaded = self._load_images([path])
+            if not loaded:
+                print(f"[rerank] candidate image could not be loaded: {path}")
+                return {}
+            images.append(loaded[0])
         for i, img in enumerate(images):
             parts.append(f"\nCandidate {i + 1} image:")
             parts.append(img)
 
         # print_parts=False: the rerank prompt is long and mostly boilerplate; we print the
         # distilled result below instead.
-        result = self._call_with_retry(parts, f"rerank_{self._call_count+1:04d}",
+        self._call_count += 1
+        result = self._call_with_retry(parts, f"rerank_{self._call_count:04d}",
                                        print_parts=False)
         print(f"[rerank] ranked_ids={result.get('ranked_ids')}  "
               f"reason={result.get('reason', '')}")
@@ -253,7 +282,15 @@ class GeminiClient:
                 # here pumping GUI events, so the viewer window stays responsive (and the
                 # OS doesn't mark it as hung). ~30 Hz poll = one frame at 30 fps.
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _pool:
-                    _fut = _pool.submit(self._model.generate_content, active)
+                    if self._gemini_sdk == "google-genai":
+                        contents = self._to_genai_contents(active)
+                        _fut = _pool.submit(
+                            self._client.models.generate_content,
+                            model=self.model_name,
+                            contents=contents,
+                        )
+                    else:
+                        _fut = _pool.submit(self._model.generate_content, active)
                     while not _fut.done():
                         if self.event_pump:
                             try:
@@ -374,6 +411,27 @@ class GeminiClient:
                         break
 
         return None   # caller retries with a repair prompt
+
+    def _to_genai_contents(self, parts: list) -> list:
+        """Convert the client's interleaved text/PIL sequence to Gen AI SDK parts."""
+        from PIL import Image as _PIL
+
+        converted = []
+        for part in parts:
+            if isinstance(part, str):
+                converted.append(self._genai_types.Part.from_text(text=part))
+            elif isinstance(part, _PIL.Image):
+                buffer = io.BytesIO()
+                part.convert("RGB").save(buffer, format="JPEG", quality=90)
+                converted.append(
+                    self._genai_types.Part.from_bytes(
+                        data=buffer.getvalue(),
+                        mime_type="image/jpeg",
+                    )
+                )
+            else:
+                converted.append(part)
+        return [self._genai_types.Content(role="user", parts=converted)]
 
     def _load_images(self, paths: list[str]) -> list:
         """Load PIL images from file paths, skipping failures.

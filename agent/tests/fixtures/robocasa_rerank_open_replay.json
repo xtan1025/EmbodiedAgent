@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "description": "Offline plumbing fixture. This is not a VLM result.",
+  "responses": [
+    {
+      "case_id": "open_refrigerator",
+      "permutation": 0,
+      "response": {
+        "ranked_ids": [
+          "mem_000068",
+          "mem_000064",
+          "mem_000028",
+          "mem_000024",
+          "mem_000046",
+          "mem_000013"
+        ],
+        "candidates_analysis": [
+          {
+            "memory_id": "mem_000068",
+            "object_location": "open refrigerator interior is visible",
+            "confidence": 0.99,
+            "reasoning": "offline replay fixture"
+          },
+          {
+            "memory_id": "mem_000064",
+            "object_location": "refrigerator is closed",
+            "confidence": 0.05,
+            "reasoning": "offline replay fixture"
+          },
+          {
+            "memory_id": "mem_000028",
+            "object_location": "refrigerator is closed",
+            "confidence": 0.05,
+            "reasoning": "offline replay fixture"
+          },
+          {
+            "memory_id": "mem_000024",
+            "object_location": "target absent",
+            "confidence": 0.01,
+            "reasoning": "offline replay fixture"
+          },
+          {
+            "memory_id": "mem_000046",
+            "object_location": "target absent",
+            "confidence": 0.01,
+            "reasoning": "offline replay fixture"
+          },
+          {
+            "memory_id": "mem_000013",
+            "object_location": "target absent",
+            "confidence": 0.01,
+            "reasoning": "offline replay fixture"
+          }
+        ],
+        "reason": "offline replay fixture"
+      }
+    }
+  ]
+}
